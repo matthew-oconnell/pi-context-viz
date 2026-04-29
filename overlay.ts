@@ -10,8 +10,8 @@ import { COLORS, SEGMENT_FULL_LABELS, fg, dim, bold } from "./palette.js";
 import type { Color } from "./palette.js";
 import { runTiktoken } from "./tokenizer.js";
 
-const SHIFT_RIGHT = "\x1b[1;2C";
-const SHIFT_LEFT  = "\x1b[1;2D";
+const ARROW_RIGHT = "\x1b[C";
+const ARROW_LEFT  = "\x1b[D";
 
 // Unified view of one epoch (current state or saved snapshot)
 interface EpochView {
@@ -188,7 +188,7 @@ export class ContextOverlay {
       return;
     }
 
-    if (data === SHIFT_RIGHT) {
+    if (data === ARROW_RIGHT) {
       if (!this.compareMode) {
         this.compareMode = true;
       } else {
@@ -200,7 +200,7 @@ export class ContextOverlay {
       return;
     }
 
-    if (data === SHIFT_LEFT) {
+    if (data === ARROW_LEFT) {
       if (this.compareMode && this.position > 0) {
         this.position--;
       } else if (this.compareMode) {
@@ -321,7 +321,7 @@ export class ContextOverlay {
     const parts = [
       dim("esc") + " close",
       dim("r")   + " refresh (tiktoken)",
-      hasEpochs ? (dim("⇧→") + " compare epochs") : dim("(no epochs yet — use /context-snapshot)"),
+      hasEpochs ? (dim("←→") + " compare epochs") : dim("(no epochs yet — use /context-snapshot)"),
     ];
     return truncateToWidth(dim("  ") + parts.join(dim("  ·  ")), width);
   }
