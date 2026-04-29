@@ -21,7 +21,8 @@ export async function runTiktoken(state: ContextState): Promise<TiktokenResult> 
 
     const count = (text: string) => enc.encode(text).length;
 
-    // Compute base system prompt tokens from full text minus skills/context
+    // systemPrompt.text holds the full system prompt;
+    // skills and contextFiles are subsets of it — subtract to get base.
     const fullSysTokens  = count(state.systemPrompt.text);
     const skillsTokens   = count(state.skills.text);
     const filesTokens    = count(state.contextFiles.text);
@@ -31,6 +32,8 @@ export async function runTiktoken(state: ContextState): Promise<TiktokenResult> 
       systemPrompt: baseTokens,
       skills:       skillsTokens,
       contextFiles: filesTokens,
+      // history and toolResults text comes from the payload (captureFromPayload)
+      // so tiktoken on that text is the most accurate estimate possible
       history:      count(state.history.text),
       toolResults:  count(state.toolResults.text),
     };

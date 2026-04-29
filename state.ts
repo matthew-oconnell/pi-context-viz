@@ -212,3 +212,106 @@ export function computeProportionalHeights(
   }
   return raw;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Payload-based segment extraction (before_provider_request)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function extractText(content: unknown): string {
+  if (!content) return "";
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((b: any) => {
+      if (b.type === "text")        return b.text  ?? "";
+      if (b.type === "tool_result") return extractText(b.content);
+      return "";
+    }).join(" ");
+  }
+  return "";
+}
+
+/**
+ * Parse the raw provider payload and update state segments with exact text.
+ * Works with both Anthropic and OpenAI message formats.
+ * Skills/contextFiles breakdown is preserved from before_agent_start.
+ */
+export function captureFromPayload(state: ContextState, payload: any): void {
+  // ── System prompt ────────────────────────────────────────────────────────
+  let sysText = "";
+  if (typeof payload.system === "string") {
+    sysText = payload.system;
+  } else if (Array.isArray(payload.system)) {
+    sysText = payload.system.map((b: any) => b.text ?? "").join("");
+  } else {
+    // OpenAI: system message is first message with role "system"
+    const sysMsg = (payload.messages ?? []).find((m: any) => m.role === "system");
+    if (sysMsg) sysText = extractText(sysMsg.content);
+  }
+
+  if (sysText) {
+    state.systemPrompt.text   = sysText;
+    // Base tokens = full system prompt minus skills and context files
+    const full  = estimateTokens(sysText);
+    const minus = state.skills.tokens + state.contextFiles.tokens;
+    state.systemPrompt.tokens = Math.max(0, full - minus);
+  }
+
+  // ── Messages ─────────────────────────────────────────────────────────────
+  const messages: any[] = payload.messages ?? [];
+  let histText = "";
+  let toolText = "";
+  const histDetails: string[] = [];
+  const toolDetails: string[] = [];
+  let turnIdx = 0;
+
+  for (const msg of messages) {
+    if (msg.role === "system") continue;
+
+    if (msg.role === "user") {
+      // Anthropic embeds tool results as user messages with tool_result content blocks
+      const blocks: any[] = Array.isArray(msg.content) ? msg.content : [];
+      const isToolResult = blocks.some((b: any) => b.type === "tool_result");
+
+      if (isToolResult) {
+        for (const block of blocks) {
+          if (block.type !== "tool_result") continue;
+          const text = extractText(block.content);
+          toolText += text;
+          const name = block.tool_use_id?.slice(-8) ?? "tool";
+          toolDetails.push(`[${name}] ${text.slice(0, 72).replace(/\n/g, " ")}…`);
+        }
+      } else {
+        turnIdx++;
+        const text = extractText(msg.content);
+        histText += text;
+        const preview = text.slice(0, 80).replace(/\n/g, " ").trim();
+        histDetails.push(`[${turnIdx}] ${preview}${text.length > 80 ? "\u2026" : ""}`);
+      }
+
+    } else if (msg.role === "assistant") {
+      const text = extractText(msg.content);
+      histText += text;
+      const preview = text.slice(0, 72).replace(/\n/g, " ").trim();
+      if (preview) histDetails.push(`    \u21b3 ${preview}${text.length > 72 ? "\u2026" : ""}`);
+
+    } else if (msg.role === "tool") {
+      // OpenAI tool result format
+      const text = extractText(msg.content);
+      toolText += text;
+      const name = msg.tool_call_id?.slice(-8) ?? "tool";
+      toolDetails.push(`[${name}] ${text.slice(0, 72).replace(/\n/g, " ")}…`);
+    }
+  }
+
+  if (histText) {
+    state.history.text    = histText;
+    state.history.tokens  = estimateTokens(histText);
+    state.history.details = histDetails;
+  }
+
+  if (toolText) {
+    state.toolResults.text    = toolText;
+    state.toolResults.tokens  = estimateTokens(toolText);
+    state.toolResults.details = toolDetails;
+  }
+}

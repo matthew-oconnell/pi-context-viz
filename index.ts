@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import { createInitialState, updateStaticSegments, updateHistoryAndTools, formatTokens } from "./state.js";
+import { createInitialState, updateStaticSegments, updateHistoryAndTools, captureFromPayload, formatTokens } from "./state.js";
 import { snapshotFromState } from "./epochs.js";
 import type { EpochSnapshot } from "./epochs.js";
 import { renderFooter } from "./footer.js";
@@ -106,6 +106,12 @@ export default function contextViz(pi: ExtensionAPI) {
       lastPersistedStatic = snapshot;
     }
 
+    requestRender();
+  });
+
+  // ── Capture exact payload before every API call ────────────────────────
+  pi.on("before_provider_request", (event, _ctx) => {
+    captureFromPayload(state, (event as any).payload);
     requestRender();
   });
 
