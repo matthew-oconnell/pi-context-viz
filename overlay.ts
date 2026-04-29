@@ -255,74 +255,107 @@ export class ContextOverlay {
   }
 
   private buildLines(width: number): string[] {
-    const termH      = (process.stdout.rows || 24);
-    const headerH    = 2;
-    const helpH      = 1;
-    const usableH    = Math.max(6, termH - headerH - helpH);
+    const termH   = process.stdout.rows || 24;
+    const PAD_X   = 3;  // whitespace on left and right
+    const PAD_TOP = 1;  // blank line after nav bar
+    const PAD_BOT = 1;  // blank line before help
+    const COL_H   = 2;  // epoch name + underline separator
+    const HELP_H  = 1;
+    const NAV_H   = 2;  // nav bar + separator
+
+    const overhead = NAV_H + PAD_TOP + COL_H + PAD_BOT + HELP_H;
+    const usableH  = Math.max(6, termH - overhead);
+    const innerW   = Math.max(10, width - PAD_X * 2);
+    const pad      = (s: string) => " ".repeat(PAD_X) + s;
 
     const lines: string[] = [];
 
-    // ── Header ──────────────────────────────────────────────────────────
-    lines.push(...this.renderHeader(width));
+    // ── Nav bar ─────────────────────────────────────────────────────────
+    lines.push(...this.renderNav(width));
 
-    // ── Panels ──────────────────────────────────────────────────────────
+    // ── Top padding ─────────────────────────────────────────────────────
+    lines.push("");
+
+    // ── Column headers + panels ─────────────────────────────────────────
     if (!this.compareMode) {
       const view = getView(this.position, this.state, this.epochs);
-      lines.push(...renderPanel(view, width, usableH));
+
+      lines.push(pad(this.renderColHeader(view, innerW)));
+      lines.push(pad(dim("─".repeat(innerW))));
+
+      for (const l of renderPanel(view, innerW, usableH)) {
+        lines.push(pad(l));
+      }
     } else {
-      const halfW  = Math.floor((width - 1) / 2);
+      const halfW  = Math.floor((innerW - 1) / 2);
       const leftV  = getView(this.position + 1, this.state, this.epochs);
       const rightV = getView(this.position,     this.state, this.epochs);
+
+      // Side-by-side column headers
+      const lh = this.renderColHeader(leftV,  halfW);
+      const rh = this.renderColHeader(rightV, halfW);
+      lines.push(pad(padRight(lh, halfW) + dim(" │ ") + rh));
+      lines.push(pad(dim("─".repeat(halfW)) + dim("─┼─") + dim("─".repeat(halfW))));
+
+      // Side-by-side panels
       const leftL  = renderPanel(leftV,  halfW, usableH);
       const rightL = renderPanel(rightV, halfW, usableH);
       for (let i = 0; i < usableH; i++) {
         const la = padRight(leftL[i] ?? "", halfW);
         const lb = rightL[i] ?? "";
-        lines.push(`${la}│${lb}`);
+        lines.push(pad(`${la}│${lb}`));
       }
     }
 
-    // ── Help ────────────────────────────────────────────────────────────
-    lines.push(this.renderHelp(width, !this.compareMode && this.epochs.length > 0));
+    // ── Bottom padding + help ────────────────────────────────────────────
+    lines.push("");
+    lines.push(this.renderHelp(width, this.epochs.length > 0));
 
     return lines;
   }
 
-  private renderHeader(width: number): string[] {
-    const maxPos = this.epochs.length;
+  // Minimal nav bar: just status and hint that epoch nav is available
+  private renderNav(width: number): string[] {
+    const canLeft  = this.compareMode || this.position > 0;
+    const canRight = !this.compareMode
+      ? this.epochs.length > 0
+      : this.position + 1 < this.epochs.length;
 
-    let title: string;
-    if (!this.compareMode) {
-      const view = getView(this.position, this.state, this.epochs);
-      title = bold(view.label);
-    } else {
-      const lv = getView(this.position + 1, this.state, this.epochs);
-      const rv = getView(this.position,     this.state, this.epochs);
-      title = `${dim(lv.label)}  ${fg(COLORS.history, "│")}  ${bold(rv.label)}`;
-    }
-
-    const canLeft  = this.compareMode;
-    const canRight = !this.compareMode || this.position + 1 < maxPos;
-    const navLeft  = canLeft  ? fg(COLORS.skills, "⇧←") : dim("⇧←");
-    const navRight = canRight ? fg(COLORS.skills, "⇧→") : dim("⇧→");
+    const navLeft  = canLeft  ? fg(COLORS.skills,      "←") : dim("←");
+    const navRight = canRight ? fg(COLORS.skills,      "→") : dim("→");
 
     const status = this.computing
-      ? fg(COLORS.liveMessage, " ⟳ computing…")
+      ? fg(COLORS.liveMessage, "⟳ computing tiktoken…")
       : this.computeDone
-      ? fg(COLORS.skills, " ✓ tiktoken")
-      : dim(" ~estimates");
+      ? fg(COLORS.skills,      "✓ tiktoken")
+      : dim("~char estimates");
 
-    const titleLine = ` ${navLeft}  ${title}  ${navRight}${status}`;
-    const sep       = dim("─".repeat(width));
-    return [truncateToWidth(titleLine, width), sep];
+    const nav = `${navLeft} ${navRight}  ${dim("epochs")}   ${status}`;
+    return [truncateToWidth(nav, width), dim("─".repeat(width))];
+  }
+
+  // Per-column epoch title with token total on the right
+  private renderColHeader(view: EpochView, width: number): string {
+    const totalUsed = (Object.keys(view) as (keyof EpochView)[])
+      .filter(k => k !== "label" && k !== "contextWindow" && k !== "modelId" && k !== "totalReal")
+      .reduce((s, k) => {
+        const seg = view[k] as any;
+        return s + (typeof seg?.tokens === "number" ? seg.tokens : 0);
+      }, 0);
+    const pct      = view.contextWindow > 0
+      ? Math.round((totalUsed / view.contextWindow) * 100) : 0;
+    const right    = dim(`  ${formatTokens(totalUsed)} / ${formatTokens(view.contextWindow)}  (${pct}%)`);
+    const label    = bold(fg(COLORS.history, view.label));
+    const gap      = Math.max(1, width - visibleWidth(view.label) - visibleWidth(right));
+    return truncateToWidth(label + " ".repeat(gap) + right, width);
   }
 
   private renderHelp(width: number, hasEpochs: boolean): string {
     const parts = [
       dim("esc") + " close",
       dim("r")   + " refresh (tiktoken)",
-      hasEpochs ? (dim("←→") + " compare epochs") : dim("(no epochs yet — use /context-snapshot)"),
+      hasEpochs ? (dim("←→") + " browse epochs") : dim("←→  (save an epoch with /context-snapshot)"),
     ];
-    return truncateToWidth(dim("  ") + parts.join(dim("  ·  ")), width);
+    return truncateToWidth("  " + parts.join(dim("   ·   ")), width);
   }
 }
