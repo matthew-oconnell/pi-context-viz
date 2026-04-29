@@ -123,16 +123,18 @@ export function updateHistoryAndTools(state: ContextState, branch: any[]): void 
               .map((c: any) => c.text as string)
               .join(" ");
       historyText += content;
-      const preview = content.slice(0, 72).replace(/\n/g, " ");
-      historyDetails.push(`[${turnIdx}] u: ${preview}${content.length > 72 ? "…" : ""}`);
+      const preview = content.slice(0, 80).replace(/\n/g, " ").trim();
+      historyDetails.push(`[${turnIdx}] ${preview}${content.length > 80 ? "\u2026" : ""}`);
     } else if (msg.role === "assistant") {
       const content = (msg.content as any[])
         .filter((c: any) => c.type === "text")
         .map((c: any) => c.text as string)
         .join(" ");
       historyText += content;
-      const preview = content.slice(0, 72).replace(/\n/g, " ");
-      historyDetails.push(`[${turnIdx}] a: ${preview}${content.length > 72 ? "…" : ""}`);
+      const preview = content.slice(0, 72).replace(/\n/g, " ").trim();
+      if (preview) {
+        historyDetails.push(`    \u21b3 ${preview}${content.length > 72 ? "\u2026" : ""}`);
+      }
     } else if (msg.role === "toolResult") {
       const content = (msg.content as any[])
         .filter((c: any) => c.type === "text")

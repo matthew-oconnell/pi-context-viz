@@ -115,34 +115,41 @@ const PANEL_KEYS = [
 ] as const;
 type PanelKey = (typeof PANEL_KEYS)[number];
 
+// Free space always gets a fixed small box — models with huge context windows
+// would otherwise swallow the whole overlay with empty space.
+const FREE_BOX_H = 3; // top border + 1 content line + bottom border
+
 function renderPanel(view: EpochView, width: number, availableLines: number): string[] {
-  const totalUsed = PANEL_KEYS.reduce((s, k) => s + view[k].tokens, 0);
+  const totalUsed  = PANEL_KEYS.reduce((s, k) => s + view[k].tokens, 0);
   const freeTokens = Math.max(0, view.contextWindow - totalUsed);
 
-  // Include free space as a proportional segment
-  const allKeys   = [...PANEL_KEYS, "free"] as const;
-  const allTokens = [...PANEL_KEYS.map(k => view[k].tokens), freeTokens];
-
-  const heights = computeProportionalHeights(allTokens, availableLines, 2);
+  // All remaining lines go to used segments, proportionally
+  const contentLines = Math.max(PANEL_KEYS.length * 3, availableLines - FREE_BOX_H);
+  const heights = computeProportionalHeights(
+    PANEL_KEYS.map(k => view[k].tokens),
+    contentLines,
+    3,
+  );
 
   const lines: string[] = [];
   for (let i = 0; i < PANEL_KEYS.length; i++) {
-    const k      = PANEL_KEYS[i]!;
-    const color  = COLORS[k];
-    const seg    = view[k];
-    const h      = heights[i]!;
-    lines.push(...renderBox(SEGMENT_FULL_LABELS[k], color, seg.details, seg.tokens, view.contextWindow, h, width));
+    const k     = PANEL_KEYS[i]!;
+    const color = COLORS[k];
+    const seg   = view[k];
+    lines.push(...renderBox(SEGMENT_FULL_LABELS[k], color, seg.details, seg.tokens, view.contextWindow, heights[i]!, width));
   }
 
-  // Free space box
-  const freeH = heights[heights.length - 1]!;
+  // Free space: fixed small box at the bottom
+  const pctFree = view.contextWindow > 0
+    ? Math.round((freeTokens / view.contextWindow) * 100)
+    : 0;
   lines.push(...renderBox(
     SEGMENT_FULL_LABELS.free,
     COLORS.free,
-    [`${formatTokens(freeTokens)} tokens available`],
+    [`${formatTokens(freeTokens)} available — ${pctFree}% of ${formatTokens(view.contextWindow)} window`],
     freeTokens,
     view.contextWindow,
-    freeH,
+    FREE_BOX_H,
     width,
   ));
 
