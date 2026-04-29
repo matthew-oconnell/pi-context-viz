@@ -33,6 +33,19 @@ export default function contextViz(pi: ExtensionAPI) {
       state.modelId       = ctx.model.id;
     }
 
+    // Seed state immediately from existing session branch
+    const branch = ctx.sessionManager.getBranch();
+    updateHistoryAndTools(state, branch);
+
+    // Seed totalReal from the last assistant message in the branch
+    for (const entry of branch) {
+      const msg = (entry as any).message;
+      if (msg?.role === "assistant" && msg?.usage?.input) {
+        state.totalReal = msg.usage.input;
+        break; // getBranch returns newest-first, so first hit is the latest
+      }
+    }
+
     if (!ctx.hasUI) return;
 
     ctx.ui.setFooter((tui, _theme, footerData) => {
