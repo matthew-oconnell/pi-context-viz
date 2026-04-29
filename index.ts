@@ -5,13 +5,15 @@ import type { EpochSnapshot } from "./epochs.js";
 import { renderFooter } from "./footer.js";
 import { ContextOverlay } from "./overlay.js";
 
-const CUSTOM_TYPE = "context-viz-epoch";
-const THROTTLE_MS = 500;
+const CUSTOM_TYPE  = "context-viz-epoch";
+const STATIC_TYPE  = "context-viz-static";
+const THROTTLE_MS  = 500;
 
 export default function contextViz(pi: ExtensionAPI) {
   const state  = createInitialState();
   const epochs: EpochSnapshot[] = [];
   let footerTui: { requestRender(): void } | null = null;
+  let lastPersistedStatic = ""; // JSON snapshot to avoid redundant writes
 
   function requestRender() {
     footerTui?.requestRender();
@@ -24,6 +26,22 @@ export default function contextViz(pi: ExtensionAPI) {
     for (const entry of ctx.sessionManager.getEntries()) {
       if (entry.type === "custom" && (entry as any).customType === CUSTOM_TYPE) {
         epochs.push((entry as any).data as EpochSnapshot);
+      }
+      // Restore last known static segments (systemPrompt/skills/contextFiles)
+      if (entry.type === "custom" && (entry as any).customType === STATIC_TYPE) {
+        const d = (entry as any).data as any;
+        if (d?.systemPrompt) {
+          state.systemPrompt.tokens  = d.systemPrompt.tokens;
+          state.systemPrompt.details = d.systemPrompt.details;
+        }
+        if (d?.skills) {
+          state.skills.tokens  = d.skills.tokens;
+          state.skills.details = d.skills.details;
+        }
+        if (d?.contextFiles) {
+          state.contextFiles.tokens  = d.contextFiles.tokens;
+          state.contextFiles.details = d.contextFiles.details;
+        }
       }
     }
 
@@ -76,6 +94,18 @@ export default function contextViz(pi: ExtensionAPI) {
     updateStaticSegments(state, event.systemPrompt, event.systemPromptOptions);
     updateHistoryAndTools(state, ctx.sessionManager.getBranch());
     state.isStreaming = false;
+
+    // Persist static segments so they survive /reload and session restore
+    const snapshot = JSON.stringify({
+      systemPrompt: { tokens: state.systemPrompt.tokens, details: state.systemPrompt.details },
+      skills:       { tokens: state.skills.tokens,       details: state.skills.details },
+      contextFiles: { tokens: state.contextFiles.tokens, details: state.contextFiles.details },
+    });
+    if (snapshot !== lastPersistedStatic) {
+      pi.appendEntry(STATIC_TYPE, JSON.parse(snapshot));
+      lastPersistedStatic = snapshot;
+    }
+
     requestRender();
   });
 
