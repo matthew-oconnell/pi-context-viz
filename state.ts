@@ -1,0 +1,212 @@
+import { readFileSync } from "node:fs";
+import type { BuildSystemPromptOptions } from "@mariozechner/pi-coding-agent";
+
+export interface SegmentState {
+  tokens: number;
+  text: string;      // raw text — for tiktoken recompute
+  details: string[]; // summary lines shown in overlay boxes
+}
+
+export interface ContextState {
+  systemPrompt: SegmentState;
+  skills:       SegmentState;
+  contextFiles: SegmentState;
+  history:      SegmentState;
+  toolResults:  SegmentState;
+  liveMessage:  SegmentState;
+
+  totalReal:     number | null; // usage.input from last assistant msg (authoritative)
+  contextWindow: number;
+  modelId:       string;
+  isStreaming:   boolean;
+  lastThrottle:  number;
+  turnCount:     number;
+}
+
+export function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
+export function formatTokens(n: number): string {
+  if (n < 1000) return `${n}`;
+  if (n < 10000) return `${(n / 1000).toFixed(1)}k`;
+  return `${Math.round(n / 1000)}k`;
+}
+
+export function makeSegment(): SegmentState {
+  return { tokens: 0, text: "", details: [] };
+}
+
+export function createInitialState(): ContextState {
+  return {
+    systemPrompt: makeSegment(),
+    skills:       makeSegment(),
+    contextFiles: makeSegment(),
+    history:      makeSegment(),
+    toolResults:  makeSegment(),
+    liveMessage:  makeSegment(),
+    totalReal:    null,
+    contextWindow: 200000,
+    modelId:      "unknown",
+    isStreaming:  false,
+    lastThrottle: 0,
+    turnCount:    0,
+  };
+}
+
+export function updateStaticSegments(
+  state: ContextState,
+  fullSystemPromptText: string,
+  options: BuildSystemPromptOptions,
+): void {
+  // Skills — read file content since Skill type only has filePath
+  const skills = options.skills ?? [];
+  let skillsText = "";
+  const skillDetails: string[] = [];
+  for (const skill of skills) {
+    try {
+      const content = readFileSync(skill.filePath, "utf8");
+      skillsText += content;
+      skillDetails.push(`${skill.name}  ~${formatTokens(estimateTokens(content))}`);
+    } catch {
+      skillDetails.push(`${skill.name}  (unreadable)`);
+    }
+  }
+  state.skills.text = skillsText;
+  state.skills.tokens = estimateTokens(skillsText);
+  state.skills.details = skillDetails;
+
+  // Context files — content is already available
+  const contextFiles = options.contextFiles ?? [];
+  let contextText = "";
+  const contextDetails: string[] = [];
+  for (const file of contextFiles) {
+    contextText += file.content;
+    contextDetails.push(`${file.path}  ~${formatTokens(estimateTokens(file.content))}`);
+  }
+  state.contextFiles.text = contextText;
+  state.contextFiles.tokens = estimateTokens(contextText);
+  state.contextFiles.details = contextDetails;
+
+  // System prompt base = full prompt minus skills and context files
+  const fullTokens   = estimateTokens(fullSystemPromptText);
+  const baseTokens   = Math.max(0, fullTokens - state.skills.tokens - state.contextFiles.tokens);
+  state.systemPrompt.text   = fullSystemPromptText;
+  state.systemPrompt.tokens = baseTokens;
+  state.systemPrompt.details = [
+    fullSystemPromptText.slice(0, 200).replace(/\n/g, " ") +
+      (fullSystemPromptText.length > 200 ? "…" : ""),
+  ];
+}
+
+export function updateHistoryAndTools(state: ContextState, branch: any[]): void {
+  // Walk branch oldest-first
+  const entries = [...branch].reverse();
+
+  let historyText = "";
+  const historyDetails: string[] = [];
+  let toolText = "";
+  const toolDetails: string[] = [];
+  let turnIdx = 0;
+
+  for (const entry of entries) {
+    if (entry.type !== "message") continue;
+    const msg = entry.message as any;
+
+    if (msg.role === "user") {
+      turnIdx++;
+      const content =
+        typeof msg.content === "string"
+          ? msg.content
+          : (msg.content as any[])
+              .filter((c: any) => c.type === "text")
+              .map((c: any) => c.text as string)
+              .join(" ");
+      historyText += content;
+      const preview = content.slice(0, 72).replace(/\n/g, " ");
+      historyDetails.push(`[${turnIdx}] u: ${preview}${content.length > 72 ? "…" : ""}`);
+    } else if (msg.role === "assistant") {
+      const content = (msg.content as any[])
+        .filter((c: any) => c.type === "text")
+        .map((c: any) => c.text as string)
+        .join(" ");
+      historyText += content;
+      const preview = content.slice(0, 72).replace(/\n/g, " ");
+      historyDetails.push(`[${turnIdx}] a: ${preview}${content.length > 72 ? "…" : ""}`);
+    } else if (msg.role === "toolResult") {
+      const content = (msg.content as any[])
+        .filter((c: any) => c.type === "text")
+        .map((c: any) => c.text as string)
+        .join(" ");
+      toolText += content;
+      const preview = content.slice(0, 60).replace(/\n/g, " ");
+      toolDetails.push(`[${msg.toolName}] ${preview}${content.length > 60 ? "…" : ""}`);
+    }
+  }
+
+  state.history.text    = historyText;
+  state.history.tokens  = estimateTokens(historyText);
+  state.history.details = historyDetails;
+
+  state.toolResults.text    = toolText;
+  state.toolResults.tokens  = estimateTokens(toolText);
+  state.toolResults.details = toolDetails;
+}
+
+// Distribute `total` chars proportionally across items, exact sum guaranteed
+export function distributeChars(proportions: number[], total: number): number[] {
+  const sum = proportions.reduce((a, b) => a + b, 0);
+  if (sum === 0) {
+    const r = proportions.map(() => 0);
+    r[r.length - 1] = total;
+    return r;
+  }
+  const raw    = proportions.map(p => (total * p) / sum);
+  const floors = raw.map(Math.floor);
+  const remainder = total - floors.reduce((a, b) => a + b, 0);
+  const indexed = raw.map((r, i) => ({ i, frac: r - Math.floor(r) }));
+  indexed.sort((a, b) => b.frac - a.frac);
+  for (let j = 0; j < remainder; j++) floors[indexed[j]!.i]++;
+  return floors;
+}
+
+// Compute proportional heights ensuring each gets at least minH lines and they sum to total
+export function computeProportionalHeights(
+  tokenCounts: number[],
+  totalLines: number,
+  minH = 3,
+): number[] {
+  const total = tokenCounts.reduce((a, b) => a + b, 0);
+  if (total === 0) {
+    const each = Math.max(minH, Math.floor(totalLines / tokenCounts.length));
+    const heights = tokenCounts.map(() => each);
+    // Adjust last to match total
+    const s = heights.reduce((a, b) => a + b, 0);
+    heights[heights.length - 1] += totalLines - s;
+    return heights;
+  }
+
+  const raw = tokenCounts.map(t => Math.max(minH, Math.round((totalLines * t) / total)));
+  // Scale down if over budget
+  let s = raw.reduce((a, b) => a + b, 0);
+  if (s > totalLines) {
+    const excess = s - totalLines;
+    // Trim from largest segments first
+    const sorted = raw.map((h, i) => ({ i, h })).sort((a, b) => b.h - a.h);
+    let remaining = excess;
+    for (const { i } of sorted) {
+      if (remaining <= 0) break;
+      const trim = Math.min(remaining, raw[i]! - minH);
+      raw[i]! -= trim;
+      remaining -= trim;
+    }
+    s = raw.reduce((a, b) => a + b, 0);
+  }
+  // Give leftover to largest segment
+  const diff = totalLines - raw.reduce((a, b) => a + b, 0);
+  if (diff !== 0) {
+    const maxIdx = raw.indexOf(Math.max(...raw));
+    raw[maxIdx]! += diff;
+  }
+  return raw;
+}

@@ -1,0 +1,147 @@
+import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import { createInitialState, updateStaticSegments, updateHistoryAndTools, formatTokens } from "./state.js";
+import { snapshotFromState } from "./epochs.js";
+import type { EpochSnapshot } from "./epochs.js";
+import { renderFooter } from "./footer.js";
+import { ContextOverlay } from "./overlay.js";
+
+const CUSTOM_TYPE = "context-viz-epoch";
+const THROTTLE_MS = 500;
+
+export default function contextViz(pi: ExtensionAPI) {
+  const state  = createInitialState();
+  const epochs: EpochSnapshot[] = [];
+  let footerTui: { requestRender(): void } | null = null;
+
+  function requestRender() {
+    footerTui?.requestRender();
+  }
+
+  // ── Session start: restore epochs + set up footer ──────────────────────────
+  pi.on("session_start", async (_event, ctx) => {
+    // Restore saved epochs
+    epochs.length = 0;
+    for (const entry of ctx.sessionManager.getEntries()) {
+      if (entry.type === "custom" && (entry as any).customType === CUSTOM_TYPE) {
+        epochs.push((entry as any).data as EpochSnapshot);
+      }
+    }
+
+    // Sync model info
+    if (ctx.model) {
+      state.contextWindow = ctx.model.contextWindow;
+      state.modelId       = ctx.model.id;
+    }
+
+    if (!ctx.hasUI) return;
+
+    ctx.ui.setFooter((tui, _theme, footerData) => {
+      footerTui = tui;
+      const unsub = footerData.onBranchChange(() => {
+        updateHistoryAndTools(state, ctx.sessionManager.getBranch());
+        tui.requestRender();
+      });
+      return {
+        dispose() { footerTui = null; unsub(); },
+        invalidate() {},
+        render(width: number): string[] {
+          return renderFooter(width, state);
+        },
+      };
+    });
+  });
+
+  // ── Model change ───────────────────────────────────────────────────────────
+  pi.on("model_select", async (event, _ctx) => {
+    state.contextWindow = event.model.contextWindow;
+    state.modelId       = event.model.id;
+    requestRender();
+  });
+
+  // ── Before each agent turn: update static segments ────────────────────────
+  pi.on("before_agent_start", async (event, ctx) => {
+    updateStaticSegments(state, event.systemPrompt, event.systemPromptOptions);
+    updateHistoryAndTools(state, ctx.sessionManager.getBranch());
+    state.isStreaming = false;
+    requestRender();
+  });
+
+  // ── Turn start ────────────────────────────────────────────────────────────
+  pi.on("turn_start", async (_event, _ctx) => {
+    state.isStreaming = true;
+    state.liveMessage.tokens = 0;
+    state.liveMessage.text   = "";
+    requestRender();
+  });
+
+  // ── Live streaming update (throttled) ─────────────────────────────────────
+  pi.on("message_update", async (event, _ctx) => {
+    if (!state.isStreaming) return;
+    const now = Date.now();
+    if (now - state.lastThrottle < THROTTLE_MS) return;
+    state.lastThrottle = now;
+
+    const msg = event.message as any;
+    if (msg.role === "assistant") {
+      const text = (msg.content as any[])
+        .filter((c: any) => c.type === "text")
+        .map((c: any) => c.text as string)
+        .join("");
+      state.liveMessage.tokens = Math.ceil(text.length / 4);
+      state.liveMessage.text   = text;
+      requestRender();
+    }
+  });
+
+  // ── Turn end: grab real token count ───────────────────────────────────────
+  pi.on("turn_end", async (event, ctx) => {
+    const msg = event.message as any;
+    if (msg?.usage?.input) {
+      state.totalReal = msg.usage.input;
+    }
+    state.isStreaming        = false;
+    state.liveMessage.tokens = 0;
+    state.liveMessage.text   = "";
+    state.turnCount++;
+    updateHistoryAndTools(state, ctx.sessionManager.getBranch());
+    requestRender();
+  });
+
+  // ── Compaction: auto-save epoch ────────────────────────────────────────────
+  pi.on("session_compact", async (event, ctx) => {
+    const entry = (event as any).compactionEntry as any;
+    const before = entry?.tokensBefore ?? state.totalReal ?? 0;
+    const label  = `Compacted (${formatTokens(before)})`;
+    const snap   = snapshotFromState(state, label, "compaction");
+    epochs.push(snap);
+    pi.appendEntry(CUSTOM_TYPE, snap);
+    ctx.ui.notify(`⚡ Context compacted: ${formatTokens(before)} → ${formatTokens(state.totalReal ?? 0)}`, "info");
+    requestRender();
+  });
+
+  // ── /context command: open overlay ────────────────────────────────────────
+  pi.registerCommand("context", {
+    description: "Show context window breakdown overlay",
+    handler: async (_args, ctx) => {
+      if (!ctx.hasUI) {
+        ctx.ui.notify("Context overlay requires interactive mode", "warning");
+        return;
+      }
+      await ctx.ui.custom<undefined>(
+        (tui, _theme, _kb, done) => new ContextOverlay(tui, state, epochs, done),
+      );
+    },
+  });
+
+  // ── /context-snapshot command ──────────────────────────────────────────────
+  pi.registerCommand("context-snapshot", {
+    description: "Save a context snapshot (epoch) — /context-snapshot [label]",
+    handler: async (args, ctx) => {
+      const label = args?.trim() || `Turn ${state.turnCount}`;
+      const snap  = snapshotFromState(state, label, "manual");
+      epochs.push(snap);
+      pi.appendEntry(CUSTOM_TYPE, snap);
+      ctx.ui.notify(`📸 Context snapshot saved: "${label}"`, "success");
+    },
+  });
+}

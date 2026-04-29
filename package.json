@@ -1,0 +1,11 @@
+{
+  "name": "context-viz",
+  "version": "0.1.0",
+  "description": "Context window visualizer extension for pi",
+  "dependencies": {
+    "tiktoken": "^1.0.15"
+  },
+  "pi": {
+    "extensions": ["./index.ts"]
+  }
+}
