@@ -305,7 +305,6 @@ export class ContextOverlay {
       const lh = this.renderColHeader(leftV,  halfW);
       const rh = this.renderColHeader(rightV, halfW);
       lines.push(pad(padRight(lh, halfW) + dim(DIVIDER) + rh));
-      lines.push(pad(dim("─".repeat(halfW)) + dim("─".repeat(DIVIDER_W - 1) + "┼") + dim("─".repeat(halfW))));
 
       // Side-by-side panels
       const leftL  = renderPanel(leftV,  halfW, usableH);
