@@ -188,27 +188,34 @@ export class ContextOverlay {
       return;
     }
 
-    if (data === ARROW_RIGHT) {
-      if (!this.compareMode) {
+    if (data === ARROW_LEFT) {
+      // Back in time → older
+      if (!this.compareMode && this.epochs.length > 0) {
+        // Enter compare: [newest epoch | current]
         this.compareMode = true;
-      } else {
-        const maxPos = this.epochs.length;
-        if (this.position + 1 < maxPos) this.position++;
+        this.position    = 1;
+      } else if (this.compareMode && this.position < this.epochs.length) {
+        // Slide the window one step older
+        this.position++;
       }
       this.invalidate();
       this.tui.requestRender();
       return;
     }
 
-    if (data === ARROW_LEFT) {
-      if (this.compareMode && this.position > 0) {
-        this.position--;
-      } else if (this.compareMode) {
-        this.compareMode = false;
-        this.position = 0;
+    if (data === ARROW_RIGHT) {
+      // Forward in time → newer
+      if (this.compareMode) {
+        if (this.position > 1) {
+          this.position--;
+        } else {
+          // Back to single panel showing current
+          this.compareMode = false;
+          this.position    = 0;
+        }
+        this.invalidate();
+        this.tui.requestRender();
       }
-      this.invalidate();
-      this.tui.requestRender();
       return;
     }
 
@@ -256,7 +263,7 @@ export class ContextOverlay {
 
   private buildLines(width: number): string[] {
     const termH   = process.stdout.rows || 24;
-    const PAD_X   = 3;  // whitespace on left and right
+    const PAD_X   = 8;  // whitespace on left and right
     const PAD_TOP = 1;  // blank line after nav bar
     const PAD_BOT = 1;  // blank line before help
     const COL_H   = 2;  // epoch name + underline separator
@@ -288,8 +295,9 @@ export class ContextOverlay {
       }
     } else {
       const halfW  = Math.floor((innerW - 1) / 2);
-      const leftV  = getView(this.position + 1, this.state, this.epochs);
-      const rightV = getView(this.position,     this.state, this.epochs);
+      // left panel = older (position), right panel = newer (position - 1)
+      const leftV  = getView(this.position,     this.state, this.epochs);
+      const rightV = getView(this.position - 1, this.state, this.epochs);
 
       // Side-by-side column headers
       const lh = this.renderColHeader(leftV,  halfW);
@@ -316,10 +324,10 @@ export class ContextOverlay {
 
   // Minimal nav bar: just status and hint that epoch nav is available
   private renderNav(width: number): string[] {
-    const canLeft  = this.compareMode || this.position > 0;
-    const canRight = !this.compareMode
+    const canLeft  = !this.compareMode
       ? this.epochs.length > 0
-      : this.position + 1 < this.epochs.length;
+      : this.position < this.epochs.length;
+    const canRight = this.compareMode;
 
     const navLeft  = canLeft  ? fg(COLORS.skills,      "←") : dim("←");
     const navRight = canRight ? fg(COLORS.skills,      "→") : dim("→");
