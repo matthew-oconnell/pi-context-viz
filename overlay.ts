@@ -294,7 +294,9 @@ export class ContextOverlay {
         lines.push(pad(l));
       }
     } else {
-      const halfW  = Math.floor((innerW - 1) / 2);
+      const DIVIDER   = "     │     "; // 5 spaces each side
+      const DIVIDER_W  = DIVIDER.length;
+      const halfW  = Math.floor((innerW - DIVIDER_W) / 2);
       // left panel = older (position), right panel = newer (position - 1)
       const leftV  = getView(this.position,     this.state, this.epochs);
       const rightV = getView(this.position - 1, this.state, this.epochs);
@@ -302,8 +304,8 @@ export class ContextOverlay {
       // Side-by-side column headers
       const lh = this.renderColHeader(leftV,  halfW);
       const rh = this.renderColHeader(rightV, halfW);
-      lines.push(pad(padRight(lh, halfW) + dim(" │ ") + rh));
-      lines.push(pad(dim("─".repeat(halfW)) + dim("─┼─") + dim("─".repeat(halfW))));
+      lines.push(pad(padRight(lh, halfW) + dim(DIVIDER) + rh));
+      lines.push(pad(dim("─".repeat(halfW)) + dim("─".repeat(DIVIDER_W - 1) + "┼") + dim("─".repeat(halfW))));
 
       // Side-by-side panels
       const leftL  = renderPanel(leftV,  halfW, usableH);
@@ -311,7 +313,7 @@ export class ContextOverlay {
       for (let i = 0; i < usableH; i++) {
         const la = padRight(leftL[i] ?? "", halfW);
         const lb = rightL[i] ?? "";
-        lines.push(pad(`${la}│${lb}`));
+        lines.push(pad(`${la}${DIVIDER}${lb}`));
       }
     }
 
