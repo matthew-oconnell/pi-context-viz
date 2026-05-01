@@ -1,4 +1,6 @@
 import { matchesKey, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
+import { writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { COLORS, fg, dim, bold } from "./palette.js";
 import type { Color } from "./palette.js";
 import type { CallRingBuffer, CallEntry } from "./calls.js";
@@ -168,8 +170,13 @@ function buildResponseContent(entry: CallEntry): string[] {
 // Overlay class
 // ─────────────────────────────────────────────────────────────────────────────
 
+export interface EditorRequest {
+  requestFile:  string;
+  responseFile: string;
+}
+
 export class CallsOverlay {
-  private callIdx:       number  = 0;  // 0 = most recent call
+  private callIdx:       number  = 0;
   private activePane:    "left" | "right" = "left";
   private scrollLeft:    number  = 0;
   private scrollRight:   number  = 0;
@@ -183,7 +190,7 @@ export class CallsOverlay {
   constructor(
     private tui:   any,
     private calls: CallRingBuffer,
-    private done:  (result: undefined) => void,
+    private done:  (result: EditorRequest | undefined) => void,
   ) {
     this.generateContent();
   }
@@ -229,6 +236,12 @@ export class CallsOverlay {
     // ── Esc — close ────────────────────────────────────────────────────────
     if (matchesKey(data, "escape")) {
       this.done(undefined);
+      return;
+    }
+
+    // ── e — open current call in $EDITOR as raw JSON ──────────────────────────
+    if (data === "e" || data === "E") {
+      this.openInEditor();
       return;
     }
 
@@ -360,14 +373,25 @@ export class CallsOverlay {
     return truncateToWidth("  " + info, width);
   }
 
+  private openInEditor(): void {
+    const all = this.calls.getAll();
+    if (all.length === 0) return;
+    const entry = all[all.length - 1 - this.callIdx]!;
+    const reqFile  = `/tmp/pi-call-${entry.callNum}-request.json`;
+    const resFile  = `/tmp/pi-call-${entry.callNum}-response.json`;
+    writeFileSync(reqFile,  JSON.stringify(entry.request,  null, 2));
+    writeFileSync(resFile,  JSON.stringify(entry.response ?? null, null, 2));
+    this.done({ requestFile: reqFile, responseFile: resFile });
+  }
+
   private buildHelpLine(width: number): string {
     const parts = [
       dim("esc") + " close",
+      dim("e")   + " open in editor",
       dim("←→")  + " prev/next call",
       dim("^W w") + " switch pane",
       dim("j k")  + " scroll",
       dim("g G")  + " top/bottom",
-      dim("^D ^U") + " half-page",
     ];
     return truncateToWidth("  " + parts.join(dim("   ·   ")), width);
   }

@@ -7,6 +7,7 @@ import { ContextOverlay } from "./overlay.js";
 import { CallRingBuffer } from "./calls.js";
 import type { CallEntry } from "./calls.js";
 import { CallsOverlay } from "./calls-overlay.js";
+import type { EditorRequest } from "./calls-overlay.js";
 
 const CUSTOM_TYPE  = "context-viz-epoch";
 const STATIC_TYPE  = "context-viz-static";
@@ -238,9 +239,14 @@ export default function contextViz(pi: ExtensionAPI) {
         ctx.ui.notify("context-calls requires interactive mode", "warning");
         return;
       }
-      await ctx.ui.custom<undefined>(
+      const result = await ctx.ui.custom<EditorRequest | undefined>(
         (tui, _theme, _kb, done) => new CallsOverlay(tui, calls, done),
       );
+      if (result) {
+        const { spawnSync } = await import("node:child_process");
+        const editor = process.env.EDITOR || "vim";
+        spawnSync(editor, ["-O", result.requestFile, result.responseFile], { stdio: "inherit" });
+      }
     },
   });
 
