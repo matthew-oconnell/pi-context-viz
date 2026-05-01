@@ -4,6 +4,9 @@ import { snapshotFromState } from "./epochs.js";
 import type { EpochSnapshot } from "./epochs.js";
 import { renderFooter } from "./footer.js";
 import { ContextOverlay } from "./overlay.js";
+import { CallRingBuffer } from "./calls.js";
+import type { CallEntry } from "./calls.js";
+import { CallsOverlay } from "./calls-overlay.js";
 
 const CUSTOM_TYPE  = "context-viz-epoch";
 const STATIC_TYPE  = "context-viz-static";
@@ -14,6 +17,11 @@ export default function contextViz(pi: ExtensionAPI) {
   const epochs: EpochSnapshot[] = [];
   let footerTui: { requestRender(): void } | null = null;
   let lastPersistedStatic = ""; // JSON snapshot to avoid redundant writes
+
+  // ── Call ring buffer ───────────────────────────────────────────────────────
+  const calls = new CallRingBuffer();
+  let pendingCall: { callNum: number; timestamp: number; model: string; request: unknown } | null = null;
+  let pendingContent: unknown[] = []; // accumulates message_update content blocks
 
   function requestRender() {
     footerTui?.requestRender();
@@ -111,7 +119,34 @@ export default function contextViz(pi: ExtensionAPI) {
 
   // ── Capture exact payload before every API call ────────────────────────
   pi.on("before_provider_request", (event, _ctx) => {
-    captureFromPayload(state, (event as any).payload);
+    const payload = (event as any).payload;
+
+    // Finalize the previous pending call (intermediate tool-call round-trip)
+    if (pendingCall) {
+      const entry: CallEntry = {
+        ...pendingCall,
+        response: pendingContent.length > 0
+          ? { role: "assistant", content: pendingContent }
+          : null,
+        tools: (pendingContent as any[])
+          .filter((b: any) => b.type === "tool_use")
+          .map((b: any) => b.name as string),
+        inputTokens:  null,
+        outputTokens: null,
+      };
+      calls.push(entry);
+      pendingContent = [];
+    }
+
+    // Start a new pending call
+    pendingCall = {
+      callNum:   calls.allocCallNum(),
+      timestamp: Date.now(),
+      model:     state.modelId,
+      request:   payload,
+    };
+
+    captureFromPayload(state, payload);
     requestRender();
   });
 
@@ -125,12 +160,19 @@ export default function contextViz(pi: ExtensionAPI) {
 
   // ── Live streaming update (throttled) ─────────────────────────────────────
   pi.on("message_update", async (event, _ctx) => {
+    const msg = event.message as any;
+
+    // Always track latest content for call ring buffer (unthrottled)
+    if (msg.role === "assistant" && Array.isArray(msg.content)) {
+      pendingContent = msg.content;
+    }
+
+    // Throttled footer update
     if (!state.isStreaming) return;
     const now = Date.now();
     if (now - state.lastThrottle < THROTTLE_MS) return;
     state.lastThrottle = now;
 
-    const msg = event.message as any;
     if (msg.role === "assistant") {
       const text = (msg.content as any[])
         .filter((c: any) => c.type === "text")
@@ -142,12 +184,32 @@ export default function contextViz(pi: ExtensionAPI) {
     }
   });
 
-  // ── Turn end: grab real token count ───────────────────────────────────────
+  // ── Turn end: finalize last call + grab real token count ─────────────────────
   pi.on("turn_end", async (event, ctx) => {
     const msg = event.message as any;
-    if (msg?.usage?.input) {
-      state.totalReal = msg.usage.input;
+
+    // Finalize the last pending call with full response + usage
+    if (pendingCall) {
+      const content = (msg.content ?? pendingContent) as any[];
+      const entry: CallEntry = {
+        ...pendingCall,
+        response: {
+          role:    "assistant",
+          content,
+          usage:   msg.usage ?? null,
+        },
+        tools: content
+          .filter((b: any) => b.type === "tool_use")
+          .map((b: any) => b.name as string),
+        inputTokens:  msg.usage?.input  ?? null,
+        outputTokens: msg.usage?.output ?? null,
+      };
+      calls.push(entry);
+      pendingCall    = null;
+      pendingContent = [];
     }
+
+    if (msg?.usage?.input) state.totalReal = msg.usage.input;
     state.isStreaming        = false;
     state.liveMessage.tokens = 0;
     state.liveMessage.text   = "";
@@ -166,6 +228,20 @@ export default function contextViz(pi: ExtensionAPI) {
     pi.appendEntry(CUSTOM_TYPE, snap);
     ctx.ui.notify(`⚡ Context compacted: ${formatTokens(before)} → ${formatTokens(state.totalReal ?? 0)}`, "info");
     requestRender();
+  });
+
+  // ── /context-calls command: open API call inspector ──────────────────────────
+  pi.registerCommand("context-calls", {
+    description: "Browse the last 10 raw API calls (request + response JSON)",
+    handler: async (_args, ctx) => {
+      if (!ctx.hasUI) {
+        ctx.ui.notify("context-calls requires interactive mode", "warning");
+        return;
+      }
+      await ctx.ui.custom<undefined>(
+        (tui, _theme, _kb, done) => new CallsOverlay(tui, calls, done),
+      );
+    },
   });
 
   // ── /context command: open overlay ────────────────────────────────────────
